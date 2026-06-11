@@ -1,0 +1,510 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Fracciones Parciales</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/mathjs/12.4.1/math.min.js"></script>
+</head>
+<body>
+
+<h1>Fracciones Parciales</h1>
+
+<label for="num">Numerador =</label>
+<input id="num" placeholder="6x+5  ó  4x^2+5x+10  ó  x^2+1">
+<br><br>
+<label for="den">Denominador =</label>
+<input id="den" placeholder="x^2+5x+4  ó  x, x+5, x+6  ó  (x+1)^2*(x+2)">
+<br><br>
+<button onclick="ejecutar()">Resolver</button>
+<button onclick="limpiar()">Limpiar</button>
+
+<hr>
+
+<div id="salida">
+  Ejemplos:
+  <a href="#" onclick="cargar('6*x+5','x^2+5*x+4');return false">6x+5 / x²+5x+4</a>
+  |
+  <a href="#" onclick="cargar('x+4','(x+1)^2, x+2');return false">x+4 / (x+1)²(x+2)</a>
+  |
+  <a href="#" onclick="cargar('2*x+1','x^2+1, x-1');return false">2x+1 / (x²+1)(x−1)</a>
+</div>
+
+<h2>Historial</h2>
+<div id="historial">— sin cálculos aún —</div>
+
+<footer>
+  <p><strong>Ferro Guerrero Alan Josué</strong></p>
+</footer>
+
+<script>
+'use strict';
+
+// ── Fracción exacta con BigInt ──────────────────────────────────────
+class Frac {
+  constructor(n, d) {
+    if (d === undefined) d = 1n;
+    n = Frac._b(n); d = Frac._b(d);
+    if (d === 0n) throw new Error('División por cero');
+    const g = Frac._g(n < 0n ? -n : n, d < 0n ? -d : d);
+    const s = d < 0n ? -1n : 1n;
+    this.n = s * n / g; this.d = (d < 0n ? -d : d) / g;
+  }
+  static _g(a, b) { while (b) { const t = b; b = a % b; a = t; } return a || 1n; }
+  static _b(v) {
+    if (typeof v === 'bigint') return v;
+    if (typeof v === 'number') { if (!isFinite(v)) throw new Error('Valor no finito'); return Frac._b(v.toString()); }
+    if (typeof v === 'string') {
+      v = v.trim();
+      if (v.includes('/')) throw new Error('usar Frac.p()');
+      if (v.includes('.')) {
+        const neg = v.startsWith('-'), abs = neg ? v.slice(1) : v;
+        const [ip, dp = ''] = abs.split('.');
+        const sc = BigInt('1' + '0'.repeat(dp.length));
+        const nm = BigInt(ip || '0') * sc + BigInt(dp || '0');
+        return neg ? -nm : nm;
+      }
+      return BigInt(Math.round(parseFloat(v)));
+    }
+    throw new Error('Tipo no soportado');
+  }
+  static p(s) {
+    s = String(s).trim();
+    if (s === '' || s === '-') throw new Error('Valor vacío');
+    if (s.includes('/')) { const i = s.lastIndexOf('/'); return Frac.p(s.slice(0, i)).div(Frac.p(s.slice(i + 1))); }
+    if (s.includes('.')) {
+      const neg = s.startsWith('-'), abs = neg ? s.slice(1) : s;
+      const [ip, dp = ''] = abs.split('.');
+      const sc = BigInt('1' + '0'.repeat(dp.length));
+      const g = Frac._g(BigInt(ip || '0') * sc + BigInt(dp || '0'), sc);
+      const nn = (BigInt(ip || '0') * sc + BigInt(dp || '0')) / g;
+      return new Frac(neg ? -nn : nn, sc / g);
+    }
+    return new Frac(BigInt(Math.round(parseFloat(s))), 1n);
+  }
+  add(o) { return new Frac(this.n * o.d + o.n * this.d, this.d * o.d); }
+  sub(o) { return new Frac(this.n * o.d - o.n * this.d, this.d * o.d); }
+  mul(o) { return new Frac(this.n * o.n, this.d * o.d); }
+  div(o) { return new Frac(this.n * o.d, this.d * o.n); }
+  neg() { return new Frac(-this.n, this.d); }
+  isZero() { return this.n === 0n; }
+  isOne() { return this.n === this.d; }
+  val() { return Number(this.n) / Number(this.d); }
+  str() {
+    if (this.n === 0n) return '0';
+    if (this.d === 1n) return this.n.toString();
+    return this.n + '/' + this.d;
+  }
+}
+
+// ── Polinomios ──────────────────────────────────────────────────────
+function _evalP(p, x) { let v = 0; for (const c of p) v = v * x + c; return v; }
+function _mulP(a, b) { const r = new Array(a.length + b.length - 1).fill(0); for (let i = 0; i < a.length; i++) for (let j = 0; j < b.length; j++) r[i + j] += a[i] * b[j]; return r; }
+function _addP(a, b) { const la = a.length, lb = b.length, lr = Math.max(la, lb); const r = new Array(lr).fill(0); for (let i = 0; i < la; i++) r[lr - la + i] += a[i]; for (let i = 0; i < lb; i++) r[lr - lb + i] += b[i]; return r; }
+function _divP(num, den) {
+  let rem = [...num]; const q = [];
+  while (rem.length >= den.length) { const c = rem[0] / den[0]; q.push(c); for (let i = 0; i < den.length; i++) rem[i] -= c * den[i]; rem.shift(); }
+  while (rem.length > 1 && Math.abs(rem[0]) < 1e-9) rem.shift();
+  return { q, r: rem };
+}
+
+function _polyCoeffs(expr, maxG) {
+  if (maxG === undefined) maxG = 6;
+  const cc = [];
+  for (let k = maxG; k >= 0; k--) {
+    try {
+      let nd = math.parse(expr);
+      for (let d = 0; d < k; d++) nd = math.derivative(nd, 'x');
+      let fact = 1; for (let f = 1; f <= k; f++) fact *= f;
+      cc.push(Math.round(math.evaluate(nd.toString(), { x: 0 }) / fact * 1e7) / 1e7);
+    } catch { cc.push(0); }
+  }
+  while (cc.length > 1 && Math.abs(cc[0]) < 1e-9) cc.shift();
+  return cc;
+}
+
+function _polyStr(poly) {
+  const terms = [], g = poly.length - 1;
+  for (let k = g; k >= 0; k--) {
+    const c = poly[g - k]; if (Math.abs(c) < 1e-9) continue;
+    const cf = new Frac(c).str();
+    if (k === 0) terms.push(cf);
+    else if (k === 1) terms.push(cf === '1' ? 'x' : cf === '-1' ? '-x' : `${cf}x`);
+    else terms.push(cf === '1' ? `x^${k}` : cf === '-1' ? `-x^${k}` : `${cf}x^${k}`);
+  }
+  return terms.join(' + ').replace(/\+ -/g, '- ') || '0';
+}
+
+// ── Normalizar entrada ──────────────────────────────────────────────
+function _norm(s) {
+  let r = s.trim();
+  const sup = { '⁰':'0','¹':'1','²':'2','³':'3','⁴':'4','⁵':'5','⁶':'6','⁷':'7','⁸':'8','⁹':'9' };
+  r = r.replace(/[⁰¹²³⁴⁵⁶⁷⁸⁹]+/g, m => '^' + m.split('').map(ch => sup[ch]).join(''));
+  r = r.replace(/\bsen\s*\(/gi, 'sin(');
+  r = r.replace(/\btg\s*\(/gi, 'tan(');
+  r = r.replace(/\bln\s*\(/g, 'log(');
+  r = r.replace(/\be\^\(([^)]+)\)/g, (_, e) => 'exp(' + e + ')');
+  r = r.replace(/\be\^(-?[\d.]*x)/g, (_, e) => 'exp(' + e + ')');
+  r = r.replace(/\be\^x/g, 'exp(x)');
+  r = r.replace(/\s+/g, '');
+  r = r.replace(/(\d)(x)/gi, '$1*$2');
+  r = r.replace(/(\d)\(/g, '$1*(');
+  return r;
+}
+
+// ── Factorizar ──────────────────────────────────────────────────────
+function _divisores(n) { n = Math.abs(Math.round(n)) || 1; const d = []; for (let i = 1; i <= n; i++) if (n % i === 0) d.push(i); return d; }
+
+function _factorizar(coeffs) {
+  let poly = [...coeffs]; const lead = poly[0]; poly = poly.map(c => c / lead);
+  const factores = [];
+  function _findRoot(p) {
+    const cte = Math.abs(Math.round(p[p.length - 1] * 1e6) / 1e6) || 1;
+    const ldr = Math.abs(Math.round(p[0] * 1e6) / 1e6) || 1;
+    const cands = new Set();
+    for (const q of _divisores(Math.round(ldr))) for (const r of _divisores(Math.round(cte))) { cands.add(r / q); cands.add(-r / q); }
+    for (const r of [...cands].sort((a, b) => Math.abs(a) - Math.abs(b))) if (Math.abs(_evalP(p, r)) < 1e-5) return r;
+    return null;
+  }
+  function _divSint(p, r) { const q = []; let rem = 0; for (const c of p) { rem = rem * r + c; q.push(rem); } q.pop(); return q; }
+  let rest = [...poly];
+  while (rest.length > 3) {
+    const r = _findRoot(rest); if (r === null) break;
+    const rr = Math.round(r * 1e6) / 1e6;
+    let mult = 0, tmp = [...rest];
+    while (Math.abs(_evalP(tmp, rr)) < 1e-5 && tmp.length > 1) { tmp = _divSint(tmp, rr); mult++; tmp = tmp.map(c => Math.round(c * 1e9) / 1e9); }
+    const b = -rr, bs = Math.round(b * 1e6) / 1e6;
+    const str = bs === 0 ? 'x' : bs > 0 ? `x+${bs}` : `x${bs}`;
+    factores.push({ type: 'linear', a: 1, b: bs, pow: mult, str });
+    for (let m = 0; m < mult; m++) rest = _divSint(rest, rr);
+    rest = rest.map(c => Math.round(c * 1e9) / 1e9);
+    while (rest.length > 1 && Math.abs(rest[0]) < 1e-9) rest.shift();
+  }
+  if (rest.length === 3) {
+    const [A, B, C] = rest, disc = B * B - 4 * A * C;
+    if (disc >= 0) {
+      [1, -1].forEach(sg => {
+        const r = (-B + sg * Math.sqrt(disc)) / (2 * A), rr = Math.round(r * 1e6) / 1e6;
+        const b = -rr, bs = Math.round(b * 1e6) / 1e6;
+        const str = bs === 0 ? 'x' : bs > 0 ? `x+${bs}` : `x${bs}`;
+        factores.push({ type: 'linear', a: 1, b: bs, pow: 1, str });
+      });
+    } else {
+      const An = Math.round(A * 1e6) / 1e6, Bn = Math.round(B * 1e6) / 1e6, Cn = Math.round(C * 1e6) / 1e6;
+      let str = An === 1 ? 'x^2' : `${An}x^2`;
+      if (Bn > 0) str += `+${Bn}x`; else if (Bn < 0) str += `${Bn}x`;
+      if (Cn > 0) str += `+${Cn}`; else if (Cn < 0) str += `${Cn}`;
+      factores.push({ type: 'quad', A: An, B: Bn, C: Cn, pow: 1, str });
+    }
+  } else if (rest.length === 2) {
+    const [a, b] = rest, r = -b / a, rr = Math.round(r * 1e6) / 1e6;
+    const bs = Math.round((-rr) * 1e6) / 1e6;
+    const str = bs === 0 ? 'x' : bs > 0 ? `x+${bs}` : `x${bs}`;
+    factores.push({ type: 'linear', a: 1, b: bs, pow: 1, str });
+  }
+  return { factores, lead };
+}
+
+function _parseFactor(s) {
+  s = s.trim();
+  const mPow = s.match(/^\((.+)\)\^(\d+)$/) || s.match(/^(.+)\^(\d+)$/);
+  let base = s, pow = 1;
+  if (mPow) { base = mPow[1].trim(); pow = parseInt(mPow[2]); }
+  const bn = _norm(base);
+  if (bn.includes('x^2') || bn.includes('x*x')) {
+    const cc = _polyCoeffs(bn, 2);
+    if (cc.length !== 3) throw new Error(`Factor cuadrático inválido: "${s}"`);
+    const [A, B, C] = cc;
+    if (B * B - 4 * A * C >= 0) throw new Error(`"${base}" no es irreducible. Factorízalo.`);
+    let str = A === 1 ? 'x^2' : `${A}x^2`;
+    if (B > 0) str += `+${B}x`; else if (B < 0) str += `${B}x`;
+    if (C > 0) str += `+${C}`; else if (C < 0) str += `${C}`;
+    return { type: 'quad', A, B, C, pow, str };
+  }
+  const m = bn.match(/^([+-]?\d*\.?\d*)\*?x([+-]\d*\.?\d*)?$/i);
+  if (!m) throw new Error(`Factor no reconocido: "${s}"`);
+  let a = m[1];
+  if (a === '' || a === '+') a = 1; else if (a === '-') a = -1; else a = parseFloat(a);
+  const b = m[2] ? parseFloat(m[2]) : 0;
+  let str = a === 1 ? (b === 0 ? 'x' : b > 0 ? `x+${b}` : `x${b}`) : a === -1 ? (b === 0 ? '-x' : b > 0 ? `-x+${b}` : `-x${b}`) : (b === 0 ? `${a}x` : b > 0 ? `${a}x+${b}` : `${a}x${b}`);
+  return { type: 'linear', a, b, pow, str };
+}
+
+function _parseDen(denRaw) {
+  const s = denRaw.trim();
+  if (s.includes(',')) return s.split(',').map(p => _parseFactor(p.trim())).filter(Boolean);
+  const expr = _norm(s);
+  const cc = _polyCoeffs(expr);
+  if (cc.length - 1 === 1) return [_parseFactor(s)];
+  const { factores } = _factorizar(cc);
+  if (!factores.length) throw new Error(`No se pudo factorizar "${s}". Usa factores separados por coma.`);
+  return factores;
+}
+
+function _productoTotal(factores) {
+  let poly = [1];
+  factores.forEach(f => {
+    let fp, base = f.type === 'linear' ? [f.a, f.b] : [f.A, f.B, f.C];
+    fp = [1]; for (let p = 0; p < f.pow; p++) fp = _mulP(fp, base);
+    poly = _mulP(poly, fp);
+  });
+  return poly;
+}
+
+function _productoSin(factores, termIdx, terminos) {
+  const t = terminos[termIdx];
+  const total = _productoTotal(factores);
+  let divisor = [1];
+  const base = t.factorBase.type === 'linear' ? [t.factorBase.a, t.factorBase.b] : [t.factorBase.A, t.factorBase.B, t.factorBase.C];
+  for (let p = 0; p < t.power; p++) divisor = _mulP(divisor, base);
+  const { q, r } = _divP(total, divisor);
+  if (r.some(v => Math.abs(v) > 1e-6)) throw new Error('Error de división en producto parcial.');
+  return q.map(v => Math.round(v * 1e9) / 1e9);
+}
+
+function _buildTerminos(factores) {
+  const terminos = [], alpha = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  let li = 0;
+  factores.forEach(f => {
+    for (let p = 1; p <= f.pow; p++) {
+      const lbl = alpha[li++];
+      if (f.type === 'linear') {
+        const fs = p > 1 ? `(${f.str})^${p}` : f.str;
+        terminos.push({ labels: [lbl], factorStr: fs, factorBase: f, power: p, isQuad: false, numStr: lbl });
+      } else {
+        const l2 = alpha[li++];
+        const fs = p > 1 ? `(${f.str})^${p}` : f.str;
+        terminos.push({ labels: [lbl, l2], factorStr: fs, factorBase: f, power: p, isQuad: true, numStr: `${lbl}x+${l2}` });
+      }
+    }
+  });
+  return terminos;
+}
+
+// ── Render de matriz ────────────────────────────────────────────────
+function _renderMat(m, N, headers, pR, pC) {
+  let h = '<table border="1" cellpadding="4" cellspacing="0"><thead><tr><th></th>';
+  if (headers) headers.forEach(hh => h += `<th>${hh}</th>`);
+  h += '<th>b</th></tr></thead><tbody>';
+  for (let i = 0; i < N; i++) {
+    h += `<tr><td>E${i + 1}</td>`;
+    for (let j = 0; j < N; j++) h += `<td>${m[i][j].str()}</td>`;
+    h += `<td>|</td><td>${m[i][N].str()}</td></tr>`;
+  }
+  return h + '</tbody></table><br>';
+}
+
+// ── Integrar términos ───────────────────────────────────────────────
+function _intLineal(coef, factor, power) {
+  if (coef.isZero()) return null;
+  const a = Frac.p(factor.a.toString());
+  if (power === 1) {
+    const k = coef.div(a), ks = k.str();
+    return `${ks === '1' ? '' : ks === '-1' ? '-' : `(${ks})·`}ln|${factor.str}|`;
+  }
+  const exp1 = 1 - power, denom = factor.a * exp1;
+  const k = coef.div(Frac.p(denom.toString())), ks = k.str();
+  return `${ks === '1' ? '' : ks === '-1' ? '-' : `(${ks})·`}(${factor.str})^${exp1}`;
+}
+
+function _intCuad(cA, cB, factor) {
+  if (cA.isZero() && cB.isZero()) return null;
+  const { A: fA, B: fB, C: fC } = factor;
+  const p = fB / fA, q = fC / fA, disc = q - p * p / 4, sqrtD = Math.sqrt(Math.abs(disc));
+  const cAv = cA.val() / fA, cBv = cB.val() / fA, arcCoef = cBv - cAv * p / 2;
+  let result = '';
+  if (Math.abs(cAv) > 1e-9) result += `(${new Frac(Math.round(cAv / 2 * 1e6), 1000000n).str()})·ln|${factor.str}|`;
+  if (Math.abs(arcCoef) > 1e-9 && sqrtD > 1e-9) {
+    const arcC = Math.round(arcCoef / sqrtD * 1e6) / 1e6, pH = Math.round(p / 2 * 1e6) / 1e6;
+    result += (result ? ' + ' : '') + `(${arcC})·arctan((x${pH > 0 ? `+${pH}` : pH < 0 ? `${pH}` : ''})/${Math.round(sqrtD * 1e6) / 1e6})`;
+  }
+  return result || null;
+}
+
+function _evalAntideriv(terminos, solVec, xv) {
+  let sum = 0, vi = 0;
+  terminos.forEach(t => {
+    if (!t.isQuad) {
+      const coef = solVec[vi++].val(), arg = t.factorBase.a * xv + t.factorBase.b;
+      if (Math.abs(arg) < 1e-10) throw new Error(`Factor ${t.factorBase.str}=0 en x=${xv}`);
+      sum += t.power === 1 ? coef / t.factorBase.a * Math.log(Math.abs(arg)) : coef / (t.factorBase.a * (1 - t.power)) * Math.pow(arg, 1 - t.power);
+    } else {
+      const cA = solVec[vi++].val(), cB = solVec[vi++].val();
+      const { A: fA, B: fB, C: fC } = t.factorBase;
+      const p = fB / fA, q = fC / fA, disc = q - p * p / 4, sqrtD = Math.sqrt(Math.abs(disc));
+      const argQ = fA * xv * xv + fB * xv + fC;
+      if (Math.abs(argQ) < 1e-10) throw new Error('Factor cuadrático = 0');
+      if (Math.abs(cA / fA) > 1e-9) sum += cA / fA / 2 * Math.log(Math.abs(argQ));
+      if (Math.abs((cB / fA - cA / fA * p / 2) / sqrtD) > 1e-9 && sqrtD > 1e-9)
+        sum += (cB / fA - cA / fA * p / 2) / sqrtD * Math.atan((xv + p / 2) / sqrtD);
+    }
+  });
+  return sum;
+}
+
+// ── Estado ──────────────────────────────────────────────────────────
+const _log = [];
+let _sN = 0, _html = '';
+
+const _inp_n = () => document.getElementById('num');
+const _inp_d = () => document.getElementById('den');
+const _out   = () => document.getElementById('salida');
+const _hst   = () => document.getElementById('historial');
+
+function cargar(n, d) { _inp_n().value = n; _inp_d().value = d; }
+function limpiar() {
+  _inp_n().value = ''; _inp_d().value = '';
+  _out().innerHTML = 'Ingresa numerador y denominador para comenzar.';
+}
+
+function _renderLog() {
+  if (!_log.length) { _hst().innerHTML = '— sin cálculos aún —'; return; }
+  _hst().innerHTML = _log.slice(0, 10).map(r =>
+    `<div>${r[0]} → ${r[1]}</div>`
+  ).join('');
+}
+
+function _fila(i, lbl, txt) {
+  return `
+    <div>
+      <strong>${i}.</strong>
+      <strong>${lbl}:</strong>
+      ${txt}
+    </div>
+  `;
+}
+
+function _paso(titulo, op, cuerpo, matOpts) {
+  _sN++;
+  _html += _fila(_sN, `${titulo} [${op}]`, cuerpo || '');
+  if (matOpts) _html += _renderMat(matOpts.mat, matOpts.N, matOpts.headers, matOpts.pR ?? -1, matOpts.pC ?? -1);
+}
+
+function ejecutar() {
+  const numRaw = _inp_n().value.trim(), denRaw = _inp_d().value.trim();
+  if (!numRaw || !denRaw) { _out().innerHTML = 'Escribe el numerador y el denominador.'; return; }
+  _sN = 0; _html = '';
+
+  try {
+    const numExpr = _norm(numRaw);
+    const factores = _parseDen(denRaw);
+    if (!factores.length) throw new Error('No se encontraron factores.');
+
+    const denFactStr = factores.map(f => f.pow > 1 ? `(${f.str})^${f.pow}` : f.str).join('·');
+    const denPoly = _productoTotal(factores);
+    const denGrado = denPoly.length - 1;
+    const numCoeffs = _polyCoeffs(numExpr, denGrado + 1);
+    const numGrado = numCoeffs.length - 1;
+
+    if (!denRaw.includes(',')) {
+      const factStr = factores.map(f => f.pow > 1 ? `(${f.str})^${f.pow}` : f.str).join('·');
+      _paso('Factorizar denominador', 'raíces', `${denRaw} = ${factStr}`);
+    }
+
+    let numPoly = numCoeffs, cocienteStr = '';
+    if (numGrado >= denGrado) {
+      const { q, r } = _divP(numPoly, denPoly);
+      cocienteStr = _polyStr(q);
+      numPoly = r;
+      _paso('División previa', 'cociente+residuo', `(${numRaw}) ÷ (${denFactStr}) = ${cocienteStr} + (${_polyStr(r)}) / [${denFactStr}]`);
+    }
+
+    const terminos = _buildTerminos(factores);
+    const N = terminos.reduce((s, t) => s + (t.isQuad ? 2 : 1), 0);
+    const allLabels = terminos.flatMap(t => t.labels);
+    const descomp = terminos.map(t => `${t.numStr}/(${t.factorStr})`).join(' + ');
+    _paso('Descomposición', 'forma general', `(${numRaw}) / [${denFactStr}] = ${descomp}`);
+
+    const termPolyMap = terminos.map((_, i) => _productoSin(factores, i, terminos));
+    const mat = [];
+    for (let eq = 0; eq < N; eq++) { const row = []; for (let v = 0; v <= N; v++) row.push(new Frac(0n)); mat.push(row); }
+
+    let col = 0;
+    terminos.forEach((t, ti) => {
+      const poly = termPolyMap[ti], g = poly.length - 1;
+      if (!t.isQuad) {
+        for (let eq = 0; eq < N; eq++) { const xp = N - 1 - eq, idx = g - xp; mat[eq][col] = mat[eq][col].add(Frac.p((idx >= 0 && idx < poly.length ? poly[idx] : 0).toString())); }
+        col++;
+      } else {
+        for (let eq = 0; eq < N; eq++) {
+          const xp = N - 1 - eq;
+          const idxA = g - (xp - 1); const cA = xp >= 1 && idxA >= 0 && idxA < poly.length ? poly[idxA] : 0;
+          mat[eq][col] = mat[eq][col].add(Frac.p(cA.toString()));
+          const idxB = g - xp; const cB = idxB >= 0 && idxB < poly.length ? poly[idxB] : 0;
+          mat[eq][col + 1] = mat[eq][col + 1].add(Frac.p(cB.toString()));
+        }
+        col += 2;
+      }
+    });
+
+    const rhs = numPoly, rhsG = rhs.length - 1;
+    for (let eq = 0; eq < N; eq++) { const xp = N - 1 - eq, idx = rhsG - xp; mat[eq][N] = Frac.p((idx >= 0 && idx < rhs.length ? rhs[idx] : 0).toString()); }
+
+    const expInd = ['x⁰', 'x¹', 'x²', 'x³', 'x⁴', 'x⁵'];
+    let sistHTML = '';
+    for (let eq = 0; eq < N; eq++) {
+      const xp = N - 1 - eq;
+      const lhs = allLabels.map((l, j) => { if (mat[eq][j].isZero()) return null; const cf = mat[eq][j].str(); return (cf === '1' ? '' : cf === '-1' ? '-' : `${cf}·`) + l; }).filter(Boolean).join(' + ').replace(/\+ -/g, '- ') || '0';
+      sistHTML += `${expInd[xp]}: ${lhs} = ${mat[eq][N].str()}  `;
+    }
+    _paso(`Sistema ${N}×${N}`, `[${allLabels.join(', ')}]`, sistHTML);
+    _html += _renderMat(mat, N, allLabels, -1, -1);
+
+    // Gauss-Jordan
+    for (let i = 0; i < N; i++) {
+      let maxR = i;
+      for (let k = i + 1; k < N; k++) if (Math.abs(mat[k][i].val()) > Math.abs(mat[maxR][i].val())) maxR = k;
+      if (maxR !== i) {
+        [mat[i], mat[maxR]] = [mat[maxR], mat[i]];
+        _paso(`Intercambio F${i + 1}↔F${maxR + 1}`, `R${i + 1}↔R${maxR + 1}`, '', { mat, N, headers: allLabels, pR: i, pC: i });
+      }
+      if (mat[i][i].isZero()) throw new Error(`Pivote cero en col ${i + 1}.`);
+      const piv = mat[i][i];
+      if (!piv.isOne()) {
+        for (let j = 0; j <= N; j++) mat[i][j] = mat[i][j].div(piv);
+        _paso(`Normalizar F${i + 1}`, `÷(${piv.str()})`, '', { mat, N, headers: allLabels, pR: i, pC: i });
+      }
+      for (let k = 0; k < N; k++) {
+        if (k !== i && !mat[k][i].isZero()) {
+          const fac = mat[k][i];
+          for (let j = 0; j <= N; j++) mat[k][j] = mat[k][j].sub(fac.mul(mat[i][j]));
+          _paso(`Eliminar F${k + 1}`, `R${k + 1}−(${fac.str()})R${i + 1}`, '');
+        }
+      }
+    }
+
+    const solVec = mat.map(row => row[N]);
+    _paso('Solución', allLabels.join(', '), allLabels.map((l, i) => `${l}=${solVec[i].str()}`).join('  '));
+
+    // Integrar
+    const partsInt = [];
+    let vi = 0;
+    terminos.forEach(t => {
+      if (!t.isQuad) { const r = _intLineal(solVec[vi++], t.factorBase, t.power); if (r) partsInt.push(r); }
+      else { const r = _intCuad(solVec[vi++], solVec[vi++], t.factorBase); if (r) partsInt.push(r); }
+    });
+
+    const finalIndef = (cocienteStr && cocienteStr !== '0' ? `[∫(${cocienteStr})dx] + ` : '') + partsInt.join(' + ').replace(/\+ -/g, '- ') + ' + C';
+
+    _html += `
+      <hr>
+      <h3>Resultado final</h3>
+      <p>∫ (${numRaw}) / [${denFactStr}] dx = ${finalIndef}</p>
+    `;
+
+    _out().innerHTML = _html;
+
+    _log.unshift([`(${numRaw})/(${denRaw})`, finalIndef]);
+    _renderLog();
+
+  } catch (e) {
+    _out().innerHTML = `Expresión inválida: ${e.message}. Ejemplos: num: 6x+5 / den: x^2+5x+4`;
+  }
+}
+
+_inp_n().addEventListener('keydown', e => { if (e.key === 'Enter') _inp_d().focus(); });
+_inp_d().addEventListener('keydown', e => { if (e.key === 'Enter') ejecutar(); });
+</script>
+
+</body>
+</html>
